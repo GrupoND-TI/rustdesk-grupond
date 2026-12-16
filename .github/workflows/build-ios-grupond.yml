@@ -1,0 +1,242 @@
+name: Build GrupoND iOS (IPA)
+
+# Gera o IPA do "Admin GrupoND" (variante controlador) para iPhone/iPad.
+# No iOS o RustDesk so faz sentido como CONTROLADOR (quem acessa) - a Apple
+# nao permite controlar um iPhone remotamente. Por isso aqui so existe a
+# variante admin, igual ao Android.
+#
+# ASSINATURA/UPLOAD: precisa de conta Apple Developer. Os dados de assinatura
+# entram como SECRETS do repositorio (ver docs/ios-handoff-erik.md). Se os
+# secrets de assinatura NAO estiverem definidos, o job ainda roda e gera um
+# IPA sem assinatura (apenas para validar o build) no artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rs_server:
+        description: 'Endereco do Servidor ID/Relay'
+        required: true
+        default: 'rustdesk.grupond.tv.br'
+      rs_key:
+        description: 'Chave Publica do Servidor (Public Key)'
+        required: false
+        default: '05Q9aFxELHvLZ4ZF4IxFyBq1rYjIvf2xV5j7qcKYrJQ='
+      upload_testflight:
+        description: 'Enviar para o TestFlight ao final? (precisa dos secrets APPSTORE_*)'
+        type: boolean
+        required: false
+        default: false
+
+env:
+  RUST_VERSION: "1.75"
+  IOS_FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  # Bundle id do app. DEVE bater com o App ID registrado na conta Apple
+  # Developer e com o provisioning profile. Erik confirma/ajusta.
+  IOS_BUNDLE_ID: "br.com.grupond.admin"
+
+jobs:
+  build-ios:
+    name: Build iOS IPA (Admin GrupoND)
+    runs-on: macos-14
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@v7
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Install dependencies
+        run: brew install nasm yasm
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Variante Admin (controlador) + servidor
+        shell: bash
+        run: |
+          echo "APP_NAME=Admin GrupoND" >> $GITHUB_ENV
+          echo "RS_HIDE_NETWORK=1" >> $GITHUB_ENV
+          echo "RS_SERVER=${{ github.event.inputs.rs_server }}" >> $GITHUB_ENV
+          if [ -n "${{ github.event.inputs.rs_key }}" ]; then
+            echo "RS_PUB_KEY=${{ github.event.inputs.rs_key }}" >> $GITHUB_ENV
+          fi
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.IOS_FLUTTER_VERSION }}
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Manifesto vcpkg limpo (arm64-ios nao suporta codecs x86)
+        shell: bash
+        run: |
+          cat > vcpkg.json <<'EOF'
+          {
+            "dependencies": [
+              { "name": "aom", "host": true },
+              { "name": "aom", "host": false },
+              { "name": "libjpeg-turbo", "host": true },
+              { "name": "libjpeg-turbo", "host": false },
+              { "name": "opus", "host": true },
+              { "name": "opus", "host": false },
+              { "name": "libvpx", "host": true },
+              { "name": "libvpx", "host": false },
+              { "name": "libyuv", "host": true },
+              { "name": "libyuv", "host": false },
+              {
+                "name": "ffmpeg",
+                "host": false,
+                "platform": "((android | ios | (linux & arm32)) & static)"
+              }
+            ],
+            "vcpkg-configuration": {
+              "default-registry": {
+                "kind": "builtin",
+                "baseline": "120deac3062162151622ca4860575a33844ba10b"
+              },
+              "overlay-ports": [ "./res/vcpkg" ]
+            }
+          }
+          EOF
+
+      - name: Install vcpkg dependencies (arm64-ios)
+        shell: bash
+        run: |
+          if ! $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r f; do
+              echo "$f:"; echo "======"; cat "$f"; echo "======"; echo ""
+            done
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: rustdesk-lib-cache-ios
+          key: aarch64-apple-ios
+
+      - name: Generate Flutter Rust Bridge
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          pushd flutter
+          flutter pub get
+          popd
+          flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --rust-output ./src/bridge_generated.rs
+
+      - name: Build rustdesk lib (aarch64-apple-ios)
+        shell: bash
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo build --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+
+      # ---------------- Assinatura (so roda se os secrets existirem) ----------------
+      - name: Detecta se ha secrets de assinatura
+        id: signing
+        shell: bash
+        run: |
+          if [ -n "${{ secrets.IOS_DIST_CERT_P12_BASE64 }}" ] && [ -n "${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}" ]; then
+            echo "enabled=true" >> $GITHUB_OUTPUT
+          else
+            echo "enabled=false" >> $GITHUB_OUTPUT
+            echo "::warning::Secrets de assinatura ausentes - gerando IPA SEM assinatura (apenas validacao de build)."
+          fi
+
+      - name: Import do certificado de distribuicao
+        if: steps.signing.outputs.enabled == 'true'
+        uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+
+      - name: Instala o provisioning profile
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/grupond.mobileprovision
+
+      - name: Gera ExportOptions.plist
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          cat > flutter/ios/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>${{ secrets.IOS_TEAM_ID }}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${{ env.IOS_BUNDLE_ID }}</key>
+              <string>${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}</string>
+            </dict>
+            <key>uploadBitcode</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Build IPA (assinado)
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          cd flutter
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist
+
+      - name: Build IPA (sem assinatura - fallback de validacao)
+        if: steps.signing.outputs.enabled != 'true'
+        shell: bash
+        run: |
+          cd flutter
+          flutter build ipa --release --no-codesign
+
+      - name: Upload do IPA como artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Admin_GrupoND_iOS
+          path: flutter/build/ios/ipa/*.ipa
+          if-no-files-found: warn
+
+      # ---------------- TestFlight (opcional) ----------------
+      - name: Enviar para o TestFlight
+        if: steps.signing.outputs.enabled == 'true' && github.event.inputs.upload_testflight == 'true'
+        shell: bash
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 }}" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${{ secrets.APPSTORE_API_KEY_ID }}.p8
+          IPA=$(ls flutter/build/ios/ipa/*.ipa | head -n1)
+          xcrun altool --upload-app -f "$IPA" -t ios \
+            --apiKey "${{ secrets.APPSTORE_API_KEY_ID }}" \
+            --apiIssuer "${{ secrets.APPSTORE_API_ISSUER_ID }}"
