@@ -1077,7 +1077,10 @@ fn get_api_server_(api: String, custom: String) -> String {
     if !s0.is_empty() {
         let s = crate::increase_port(&s0, -2);
         if s == s0 {
-            return format!("http://{}:{}", s, config::RENDEZVOUS_PORT - 2);
+            // GrupoND: o api-server fica atras do NPM com HTTPS valido (443),
+            // nao em http://host:21114. Sem porta, get_api_server nao reescreve:
+            // o resultado fica https://rustdesk.grupond.tv.br.
+            return format!("https://{}", s);
         } else {
             return format!("http://{}", s);
         }

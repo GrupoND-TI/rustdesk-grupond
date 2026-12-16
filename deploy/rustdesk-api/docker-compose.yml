@@ -1,0 +1,35 @@
+version: "3"
+
+# Servidor de API self-hosted do RustDesk (login + catalogo de maquinas / address book).
+# Roda ao lado do hbbs/hbbr (stack "rustdesk") no host ndflnvhost (172.20.0.16).
+#
+# Deploy como COMPOSE (nao Swarm) e ligado a rede externa "npm_network", a mesma
+# do Nginx Proxy Manager - assim o NPM alcanca o container pelo nome "rustdesk-api"
+# (proxy host rustdesk.grupond.tv.br -> http://rustdesk-api:21114, com cert Let's Encrypt).
+# Nao publica a 21114 no host: o acesso externo e so HTTPS pelo NPM.
+#
+# Observacao: por ser Swarm, o Portainer so cria stack compose via API
+# (POST /api/stacks/create/standalone/string?endpointId=3), nao pela UI.
+services:
+  rustdesk-api:
+    image: lejianwen/rustdesk-api:latest
+    container_name: rustdesk-api
+    environment:
+      - TZ=America/Sao_Paulo
+      - RUSTDESK_API_RUSTDESK_ID_SERVER=rustdesk.grupond.tv.br:21116
+      - RUSTDESK_API_RUSTDESK_RELAY_SERVER=rustdesk.grupond.tv.br:21117
+      - RUSTDESK_API_RUSTDESK_API_SERVER=https://rustdesk.grupond.tv.br
+      - RUSTDESK_API_RUSTDESK_KEY=05Q9aFxELHvLZ4ZF4IxFyBq1rYjIvf2xV5j7qcKYrJQ=
+      - RUSTDESK_API_APP_REGISTER=false
+    volumes:
+      - rustdesk_api_data:/app/data
+    networks:
+      - npm_network
+    restart: unless-stopped
+
+networks:
+  npm_network:
+    external: true
+
+volumes:
+  rustdesk_api_data:
