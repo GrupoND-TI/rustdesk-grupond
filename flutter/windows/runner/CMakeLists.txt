@@ -45,5 +45,21 @@ if(MSVC)
   target_link_options(${BINARY_NAME} PRIVATE "/MANIFESTUAC:\"level='highestAvailable' uiAccess='false'\"")
 endif()
 
+# GrupoND: embute o runtime do Visual C++ (msvcp140/vcruntime140/vcruntime140_1/...)
+# ao lado do rustdesk.exe, para rodar em maquina limpa SEM o VC++ Redistributable
+# instalado. Sem isso, plugins C++ do Flutter (ex.: desktop_drop_plugin.dll) dao
+# "Imagem Incorreta" / Bad Image 0xc0e90002 ao carregar. O empacotador portatil
+# empacota toda a pasta Release, entao as DLLs copiadas aqui viajam no Setup.exe.
+if(MSVC)
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP ON)
+  include(InstallRequiredSystemLibraries)
+  foreach(runtime_lib ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+    add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${runtime_lib}" "$<TARGET_FILE_DIR:${BINARY_NAME}>"
+      VERBATIM)
+  endforeach()
+endif()
+
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
