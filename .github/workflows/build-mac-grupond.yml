@@ -1,7 +1,7 @@
 name: Build GrupoND macOS Versions
 
 # Gera 2 .dmg NÃO assinados:
-#   - Apple Silicon (M1/M2/M3...) -> runner macos-14
+#   - Apple Silicon (M1/M2/M3...) -> runner macos-15 (macos-14 ficou indisponivel)
 #   - Intel (x86_64)              -> runner macos-15-intel
 # Por não ter assinatura, na 1ª execução o usuário abre com
 # botão direito no .app -> "Abrir" (contorna o Gatekeeper).
@@ -38,7 +38,7 @@ jobs:
         job:
           - {
               target: aarch64-apple-darwin,
-              os: macos-14,
+              os: macos-15,
               arch: aarch64,
               vcpkg-triplet: arm64-osx,
               # sem --screencapturekit: permite rodar em macOS 11.0 (Big Sur);

@@ -41,7 +41,7 @@ env:
 jobs:
   build-ios:
     name: Build iOS IPA (Admin GrupoND)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Export GitHub Actions cache environment variables
         uses: actions/github-script@v7
