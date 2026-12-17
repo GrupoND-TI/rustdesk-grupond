@@ -6,7 +6,7 @@ name: Build GrupoND iOS (IPA)
 # variante admin, igual ao Android.
 #
 # ASSINATURA/UPLOAD: precisa de conta Apple Developer. Os dados de assinatura
-# entram como SECRETS do repositorio (ver docs/ios-handoff-erik.md). Se os
+# entram como SECRETS do repositorio (ver docs/handoff-erik-apple.md). Se os
 # secrets de assinatura NAO estiverem definidos, o job ainda roda e gera um
 # IPA sem assinatura (apenas para validar o build) no artifact.
 

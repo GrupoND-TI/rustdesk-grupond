@@ -5,7 +5,7 @@ name: Build GrupoND macOS Versions
 # Assinatura:
 #   - COM os secrets MAC_DEV_ID_CERT_* (+ APPSTORE_API_* para notarizar) -> o .dmg
 #     sai assinado com Developer ID + hardened runtime e NOTARIZADO/stapled, abrindo
-#     sem aviso do Gatekeeper. Ver docs/mac-assinatura-erik.md.
+#     sem aviso do Gatekeeper. Ver docs/handoff-erik-apple.md.
 #   - SEM esses secrets -> fallback para assinatura ad-hoc (como antes): o .dmg abre,
 #     mas na 1ª vez exige botão direito no .app -> "Abrir".
 
