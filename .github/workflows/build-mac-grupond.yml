@@ -1,10 +1,13 @@
 name: Build GrupoND macOS Versions
 
-# Gera 2 .dmg NÃO assinados:
-#   - Apple Silicon (M1/M2/M3...) -> runner macos-15 (macos-14 ficou indisponivel)
-#   - Intel (x86_64)              -> runner macos-15-intel
-# Por não ter assinatura, na 1ª execução o usuário abre com
-# botão direito no .app -> "Abrir" (contorna o Gatekeeper).
+# Gera 2 .dmg (Apple Silicon via macos-15; Intel via macos-15-intel).
+#
+# Assinatura:
+#   - COM os secrets MAC_DEV_ID_CERT_* (+ APPSTORE_API_* para notarizar) -> o .dmg
+#     sai assinado com Developer ID + hardened runtime e NOTARIZADO/stapled, abrindo
+#     sem aviso do Gatekeeper. Ver docs/mac-assinatura-erik.md.
+#   - SEM esses secrets -> fallback para assinatura ad-hoc (como antes): o .dmg abre,
+#     mas na 1ª vez exige botão direito no .app -> "Abrir".
 
 on:
   workflow_dispatch:
@@ -225,16 +228,85 @@ jobs:
           sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
 
-      - name: Ad-hoc codesign app
+      - name: Detectar disponibilidade de assinatura
+        shell: bash
+        env:
+          MAC_CERT_B64: ${{ secrets.MAC_DEV_ID_CERT_P12_BASE64 }}
+          ASC_KEY_B64: ${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 }}
+        run: |
+          if [ -n "$MAC_CERT_B64" ]; then
+            echo "DO_SIGN=1" >> "$GITHUB_ENV"
+            echo "Assinatura Developer ID: HABILITADA"
+          else
+            echo "DO_SIGN=0" >> "$GITHUB_ENV"
+            echo "Assinatura Developer ID: desabilitada (sem secret) -> dmg ad-hoc"
+          fi
+          if [ -n "$ASC_KEY_B64" ]; then
+            echo "DO_NOTARIZE=1" >> "$GITHUB_ENV"
+          else
+            echo "DO_NOTARIZE=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Importar certificado Developer ID
+        if: env.DO_SIGN == '1'
+        shell: bash
+        env:
+          MAC_CERT_B64: ${{ secrets.MAC_DEV_ID_CERT_P12_BASE64 }}
+          MAC_CERT_PWD: ${{ secrets.MAC_DEV_ID_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KPWD="$(openssl rand -base64 24)"
+          echo "$MAC_CERT_B64" | base64 --decode > "$RUNNER_TEMP/devid.p12"
+          security create-keychain -p "$KPWD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KPWD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/devid.p12" -k "$KEYCHAIN" -P "$MAC_CERT_PWD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KPWD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep 'Developer ID Application' | head -1 | awk '{print $2}')"
+          if [ -z "$IDENTITY" ]; then
+            echo "ERRO: nenhuma identidade 'Developer ID Application' encontrada no .p12"; exit 1
+          fi
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/devid.p12"
+          echo "Identidade de assinatura: $IDENTITY"
+
+      - name: Codesign do app
         shell: bash
         run: |
-          # Sem conta Apple: assinatura ad-hoc. Obrigatória no Apple Silicon,
-          # senão o binário ARM é morto silenciosamente ("clico e nada acontece").
           APP=./flutter/build/macos/Build/Products/Release/RustDesk.app
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --deep --strict --verbose=2 "$APP" || true
+          if [ "${DO_SIGN:-0}" = "1" ]; then
+            echo "Assinando com Developer ID ($SIGN_IDENTITY) + hardened runtime"
+            ENT="$RUNNER_TEMP/entitlements.plist"
+            {
+              echo '<?xml version="1.0" encoding="UTF-8"?>'
+              echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+              echo '<plist version="1.0"><dict>'
+              echo '  <key>com.apple.security.cs.allow-jit</key><true/>'
+              echo '  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>'
+              echo '  <key>com.apple.security.cs.disable-library-validation</key><true/>'
+              echo '</dict></plist>'
+            } > "$ENT"
+            # assina de dentro pra fora: dylibs/.so, frameworks e, por fim, o .app
+            find "$APP/Contents" -type f \( -name "*.dylib" -o -name "*.so" \) -print0 2>/dev/null \
+              | while IFS= read -r -d '' f; do
+                  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$f" || true
+                done
+            find "$APP/Contents/Frameworks" -maxdepth 1 -name "*.framework" -print0 2>/dev/null \
+              | while IFS= read -r -d '' fw; do
+                  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$fw" || true
+                done
+            codesign --force --options runtime --timestamp --entitlements "$ENT" --sign "$SIGN_IDENTITY" "$APP"
+            codesign --verify --deep --strict --verbose=2 "$APP"
+          else
+            # Sem conta Apple: ad-hoc. Obrigatória no Apple Silicon, senão o binário
+            # ARM é morto silenciosamente ("clico e nada acontece").
+            echo "Assinatura ad-hoc (1a abertura exige botao direito no .app > Abrir)"
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --deep --strict --verbose=2 "$APP" || true
+          fi
 
-      - name: Create unsigned dmg
+      - name: Criar dmg
         shell: bash
         run: |
           CREATE_DMG="$(readlink -f "$(command -v create-dmg)")"
@@ -246,6 +318,28 @@ jobs:
             --app-drop-link 600 185 \
             "${{ env.OUTPUT_NAME }}_${{ matrix.job.arch }}.dmg" \
             ./flutter/build/macos/Build/Products/Release/RustDesk.app
+
+      - name: Assinar, notarizar e staple do dmg
+        if: env.DO_SIGN == '1' && env.DO_NOTARIZE == '1'
+        shell: bash
+        env:
+          ASC_KEY_B64: ${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          DMG="${{ env.OUTPUT_NAME }}_${{ matrix.job.arch }}.dmg"
+          codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+          echo "$ASC_KEY_B64" | base64 --decode > "$RUNNER_TEMP/asc_key.p8"
+          echo "Enviando para notarizacao (pode levar alguns minutos)..."
+          xcrun notarytool submit "$DMG" \
+            --key "$RUNNER_TEMP/asc_key.p8" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer "$ASC_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          rm -f "$RUNNER_TEMP/asc_key.p8"
+          echo "DMG notarizado e stapled."
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
