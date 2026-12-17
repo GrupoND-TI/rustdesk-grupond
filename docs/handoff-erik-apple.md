@@ -121,10 +121,10 @@ IPA que não instala; macOS gera `.dmg` ad-hoc que pede botão direito → "Abri
 
 ## Pendências que dependem do Grupo ND (não do Erik)
 
-- **Ícone:** o app iOS ainda usa o ícone padrão do RustDesk. O marketing precisa passar
-  um **PNG 1024×1024 sem transparência** do símbolo ND — a Apple **exige** ícone próprio
-  na revisão. (Me manda que eu gero o `AppIcon` e commito.)
 - **Bundle id:** confirmar `br.com.grupond.admin` ou definir outro.
+
+> **Ícone:** já está com o símbolo ND em todas as plataformas (iOS, Android, macOS,
+> Windows) — nada pendente aqui.
 
 ## Observações técnicas
 
